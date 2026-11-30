@@ -87,7 +87,8 @@
   }
   .find input:focus-visible { outline: 2px solid var(--pylon); outline-offset: 1px; }
   .scroller { max-width: 1180px; margin: 0 auto; padding: 0 16px; overflow-x: auto; }
-  svg { display: block; }
+  svg { display: block; -webkit-user-select: none; user-select: none;
+        -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
   .week-label { font: 600 13px "Barlow Condensed", sans-serif; fill: var(--muted); }
   .team-label { font: 600 14px "Barlow Condensed", sans-serif; fill: var(--ink); }
   .team-label .rk { fill: var(--muted); font-weight: 500; }
@@ -131,6 +132,22 @@
   .tip dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
   .tip dd .sub { color: var(--muted); font-weight: 500; }
   .tip .note { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  /* Touch: the card docks to the bottom of the screen instead of following a finger. */
+  .tip.sheet {
+    pointer-events: auto;
+    left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); top: auto;
+    width: auto; max-width: 440px; margin: 0 auto;
+    max-height: 60vh; overflow-y: auto;
+  }
+  .tip:not(.sheet) .tip-actions { display: none; }
+  .tip.sheet:not(.show) { visibility: hidden; }  /* a hidden sheet must not catch taps */
+  .tip-actions { display: flex; gap: 8px; margin-top: 12px; }
+  .tip-actions button {
+    flex: 1; min-height: 44px;
+    font: 600 15px "Barlow", sans-serif; color: var(--ink);
+    background: var(--paper); border: 1px solid var(--card-edge); border-radius: 6px;
+  }
+  .tip-actions button:focus-visible { outline: 2px solid var(--pylon); outline-offset: 1px; }
   .scroller { padding-bottom: 40px; }
   @media (prefers-reduced-motion: reduce) { .track, .tip { transition: none; } }
 </style>
@@ -139,7 +156,7 @@
 <header>
   <div>
     <h1>2025 FBS rankings, week by week</h1>
-    <p class="lede">The top 30 after every week, from game results only. Hover a line to see the numbers behind that team's rating, and click to pin it.</p>
+    <p class="lede">The top 30 after every week, from game results only. Hover or tap a line to see the numbers behind that team's rating, and click to pin it.</p>
     <p class="meta" id="meta"></p>
   </div>
   <div class="controls">
@@ -281,11 +298,21 @@ function showTip(p, ev) {
       <dt>Most dominant win</dt><dd class="dominant"></dd>
       <dt>Worst loss</dt><dd class="worst"></dd>
     </dl>
-    <p class="note">Rating 1.00 is an average team. Schedule 1.00 is an average FBS schedule. Margins are capped at 28.</p>`;
+    <p class="note">Rating 1.00 is an average team. Schedule 1.00 is an average FBS schedule. Margins are capped at 28.</p>
+    <div class="tip-actions">
+      <button type="button" data-act="pin">${pinned.has(t.team) ? "Unpin" : "Pin"} line</button>
+      <button type="button" data-act="close">Close</button>
+    </div>`;
   tip.querySelector("h2").textContent = t.team;
   tip.querySelector(".best").textContent = s.best || "—";
   tip.querySelector(".dominant").textContent = s.dominant || "—";
   tip.querySelector(".worst").textContent = s.worst || "—";
+  tip.classList.toggle("sheet", !ev);
+  if (!ev) {  // touch: docked by CSS, so no positioning
+    tip.style.left = tip.style.top = "";
+    tip.classList.add("show");
+    return;
+  }
   const pad = 16, w = tip.offsetWidth, h = tip.offsetHeight;
   let left = ev.clientX + pad, top = ev.clientY + pad;
   if (left + w > innerWidth - 8) left = ev.clientX - w - pad;
@@ -297,22 +324,51 @@ function showTip(p, ev) {
 
 function hide() { hovered = null; tip.classList.remove("show"); paint(); }
 
+function nearest(ev, reach) {
+  const [mx, my] = d3.pointer(ev);
+  const p = pts[delaunay.find(mx, my)];
+  return p && Math.hypot(p.px - mx, p.py - my) <= reach ? p : null;
+}
+
+// Mouse: hover shows the card beside the pointer, click pins.
+// Touch and pen: tap a dot to select it; the card docks to the bottom of the screen.
+let touchTap = false;
 svg.append("rect").attr("width", width).attr("height", height).attr("fill", "transparent")
+  .on("pointerdown", ev => { touchTap = ev.pointerType !== "mouse"; })
   .on("pointermove", ev => {
-    const [mx, my] = d3.pointer(ev);
-    const k = delaunay.find(mx, my);
-    const p = pts[k];
-    if (!p || Math.hypot(p.px - mx, p.py - my) > 28) return hide();
+    if (ev.pointerType !== "mouse") return;
+    const p = nearest(ev, 28);
+    if (!p) return hide();
     hovered = teams[p.ti].team;
     paint();
     showTip(p, ev);
   })
-  .on("pointerleave", hide)
-  .on("click", () => {
+  .on("pointerleave", ev => { if (ev.pointerType === "mouse") hide(); })
+  .on("click", ev => {
+    if (touchTap) {
+      const p = nearest(ev, 40);
+      if (!p) return hide();
+      hovered = teams[p.ti].team;
+      paint();
+      showTip(p, null);
+      return;
+    }
     if (!hovered) return;
     pinned.has(hovered) ? pinned.delete(hovered) : pinned.add(hovered);
     paint();
   });
+
+tip.addEventListener("click", e => {
+  const act = e.target.closest("button")?.dataset.act;
+  if (act === "close") hide();
+  if (act === "pin" && hovered) {
+    const team = hovered;
+    pinned.has(team) ? pinned.delete(team) : pinned.add(team);
+    e.target.textContent = (pinned.has(team) ? "Unpin" : "Pin") + " line";
+    paint();
+  }
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape" && tip.classList.contains("sheet")) hide(); });
 
 if (DATA.years && DATA.years.length > 1) {
   const sel = document.getElementById("season");
